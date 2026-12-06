@@ -1,0 +1,86 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: ResolveAI portfolio demo on a single cost-conscious EC2 instance
+Parameters:
+  SourceBucket:
+    Type: String
+  SourceKey:
+    Type: String
+  InstanceType:
+    Type: String
+    Default: t3.small
+Resources:
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties: { CidrBlock: 10.42.0.0/16, EnableDnsHostnames: true, Tags: [{Key: Name, Value: resolveai-vpc}] }
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref VPC, InternetGatewayId: !Ref InternetGateway }
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties: { VpcId: !Ref VPC, CidrBlock: 10.42.1.0/24, MapPublicIpOnLaunch: true,
+                  AvailabilityZone: !Select [0, !GetAZs ""] }
+  RouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref VPC }
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties: { RouteTableId: !Ref RouteTable, DestinationCidrBlock: 0.0.0.0/0,
+                  GatewayId: !Ref InternetGateway }
+  SubnetRoute:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicSubnet, RouteTableId: !Ref RouteTable }
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: ResolveAI public HTTP only
+      VpcId: !Ref VPC
+      SecurityGroupIngress: [{IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}]
+      SecurityGroupEgress: [{IpProtocol: -1, CidrIp: 0.0.0.0/0}]
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: [ec2.amazonaws.com]}, Action: [sts:AssumeRole]}]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore]
+      Policies:
+        - PolicyName: ReadResolveAISource
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement: [{Effect: Allow, Action: [s3:GetObject], Resource: !Sub "arn:aws:s3:::${SourceBucket}/${SourceKey}"}]
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: { Roles: [!Ref InstanceRole] }
+  Instance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Sub "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+      InstanceType: !Ref InstanceType
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref SecurityGroup]
+      IamInstanceProfile: !Ref InstanceProfile
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 20, VolumeType: gp3, DeleteOnTermination: true, Encrypted: true}
+      Tags: [{Key: Name, Value: resolveai-demo}]
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+          dnf install -y docker unzip
+          systemctl enable --now docker
+          curl -SL https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64 -o /usr/local/bin/docker-compose
+          chmod +x /usr/local/bin/docker-compose
+          mkdir -p /opt/resolveai
+          aws s3 cp s3://${SourceBucket}/${SourceKey} /tmp/resolveai.zip
+          unzip /tmp/resolveai.zip -d /opt/resolveai
+          cd /opt/resolveai
+          /usr/local/bin/docker-compose -f docker-compose.aws.yml up -d --build
+Outputs:
+  DemoURL:
+    Value: !Sub "http://${Instance.PublicDnsName}"
+  InstanceId:
+    Value: !Ref Instance
