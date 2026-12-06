@@ -14,7 +14,7 @@ jobs:
       - run: pip install -e '.[dev]'
       - run: ruff check src tests scripts
       - run: pytest -q
-      - run: python scripts/run_eval.py
+      - run: PYTHONPATH=. python scripts/run_eval.py
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
